@@ -1,12 +1,12 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine, SharedString,
-    Style, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point,
-    prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
+    GlobalElementId, Hsla, IndentAdjustment, InspectorElementId, IntoElement, KeyBinding, LayoutId,
+    LineFragment, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
+    Point, Render, ShapedLine, SharedString, Size, Style, Styled, TextRun, UTF16Selection,
+    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 
 use crate::tokens::{ThemeTokens, with_alpha};
@@ -75,8 +75,8 @@ pub struct ZnTextInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
-    /// Shaped lines as painted: (byte offset of the line start, line).
-    last_lines: Vec<(usize, ShapedLine)>,
+    /// Rows as painted: (the bytes they show, shaped text). A long line takes several rows.
+    last_lines: Vec<(Range<usize>, ShapedLine)>,
     last_first_line: usize,
     last_line_h: Pixels,
     multiline: bool,
@@ -128,7 +128,7 @@ impl ZnTextInput {
     }
 
     /// Opt in to several lines: Shift+Enter inserts a newline, Enter still submits,
-    /// pasted line breaks are kept, and Up/Down move between lines.
+    /// pasted line breaks are kept, long lines wrap, and Up/Down move between rows.
     pub fn with_multiline(mut self) -> Self {
         self.multiline = true;
         self
@@ -344,33 +344,52 @@ impl ZnTextInput {
         }
         let row = (((position.y - bounds.top()) / self.last_line_h).floor().max(0.) as usize)
             + self.last_first_line;
-        let (start, line) = &self.last_lines[row.min(self.last_lines.len() - 1)];
-        let idx = start + line.closest_index_for_x(position.x - bounds.left() - self.last_x_offset);
-        self.clamp_char_boundary(idx).min(self.line_end(*start))
+        let row = row.min(self.last_lines.len() - 1);
+        let (bytes, line) = &self.last_lines[row];
+        let x = position.x - bounds.left() - self.last_x_offset;
+        let idx = bytes.start + line.closest_index_for_x(x);
+        let next = self.last_lines.get(row + 1).map(|(bytes, _)| bytes.start);
+        self.clamp_char_boundary(idx).min(self.last_position(bytes, next))
+    }
+
+    /// The last cursor position of a row. After a wrapped row, its end is the start of the next one.
+    fn last_position(&self, row: &Range<usize>, next_start: Option<usize>) -> usize {
+        if next_start == Some(row.end) {
+            self.previous_boundary(row.end)
+        } else {
+            self.clamp_char_boundary(row.end)
+        }
     }
 
     fn vertical_move(&mut self, up: bool, cx: &mut Context<Self>) {
+        let mut rows: Vec<Range<usize>> =
+            self.last_lines.iter().map(|(bytes, _)| bytes.clone()).collect();
+        let painted = rows.last().is_some_and(|row| row.end == self.content.len())
+            && rows.iter().all(|row| self.content.is_char_boundary(row.start));
+        if !painted {
+            rows = wrapped_rows(&self.content, |_| Vec::new());
+        }
         let cursor = self.cursor_offset();
-        let ls = self.line_start(cursor);
-        let col = self.content[ls..cursor].chars().count();
-        let target_start = if up {
-            if ls == 0 {
+        let row = rows.iter().rposition(|row| row.start <= cursor).unwrap_or(0);
+        let col = self.content[rows[row].start..cursor].chars().count();
+        let target = if up {
+            if row == 0 {
                 return self.move_to(0, cx);
             }
-            self.line_start(ls - 1)
+            row - 1
         } else {
-            let le = self.line_end(cursor);
-            if le >= self.content.len() {
+            if row + 1 == rows.len() {
                 return self.move_to(self.content.len(), cx);
             }
-            le + 1
+            row + 1
         };
-        let target_end = self.line_end(target_start);
-        let off = self.content[target_start..target_end]
+        let start = rows[target].start;
+        let end = self.last_position(&rows[target], rows.get(target + 1).map(|row| row.start));
+        let off = self.content[start..end]
             .char_indices()
             .nth(col)
-            .map(|(i, _)| target_start + i)
-            .unwrap_or(target_end);
+            .map(|(i, _)| start + i)
+            .unwrap_or(end);
         self.move_to(off, cx);
     }
 
@@ -610,9 +629,10 @@ impl EntityInputHandler for ZnTextInput {
         let row = self
             .last_lines
             .iter()
-            .rposition(|(st, _)| *st <= range.start)?;
-        let (st, line) = &self.last_lines[row];
-        let end = range.end.min(self.line_end(*st)).max(range.start);
+            .rposition(|(bytes, _)| bytes.start <= range.start)?;
+        let (bytes, line) = &self.last_lines[row];
+        let st = bytes.start;
+        let end = range.end.min(bytes.end).max(range.start);
         let x0 = line.x_for_index(range.start - st);
         let x1 = line.x_for_index(end - st);
         let top = bounds.top() + self.last_line_h * (row.saturating_sub(self.last_first_line) as f32);
@@ -633,8 +653,8 @@ impl EntityInputHandler for ZnTextInput {
         let bounds = self.last_bounds?;
         let local = bounds.localize(&point)?;
         let row = ((local.y / self.last_line_h).floor().max(0.) as usize) + self.last_first_line;
-        let (st, line) = self.last_lines.get(row.min(self.last_lines.len().checked_sub(1)?))?;
-        let utf8_index = st + line.index_for_x(local.x - self.last_x_offset)?;
+        let (bytes, line) = self.last_lines.get(row.min(self.last_lines.len().checked_sub(1)?))?;
+        let utf8_index = bytes.start + line.index_for_x(local.x - self.last_x_offset)?;
         Some(self.offset_to_utf16(self.clamp_char_boundary(utf8_index)))
     }
 }
@@ -647,7 +667,7 @@ struct TextElement {
 }
 
 struct PrepaintState {
-    lines: Vec<(usize, ShapedLine)>,
+    lines: Vec<(Range<usize>, ShapedLine)>,
     first_line: usize,
     x_offset: Pixels,
     cursor: Option<PaintQuad>,
@@ -656,6 +676,36 @@ struct PrepaintState {
 
 const MULTILINE_MIN_ROWS: usize = 3;
 const MULTILINE_MAX_ROWS: usize = 7;
+
+/// The rows a text is shown in, as byte ranges without the line breaks. `wraps` gives the places
+/// inside one line where a new row starts.
+fn wrapped_rows(text: &str, mut wraps: impl FnMut(&str) -> Vec<usize>) -> Vec<Range<usize>> {
+    let mut rows = Vec::new();
+    let mut line_start = 0;
+    for line in text.split('\n') {
+        let mut start = line_start;
+        for wrap in wraps(line) {
+            rows.push(start..line_start + wrap);
+            start = line_start + wrap;
+        }
+        let end = line_start + line.len();
+        rows.push(start..end);
+        line_start = end + 1;
+    }
+    rows
+}
+
+/// [`wrapped_rows`] of a box that is `width` wide.
+fn rows_in_width(text: &str, width: Pixels, font: Font, font_size: Pixels, window: &Window) -> Vec<Range<usize>> {
+    let mut wrapper = window.text_system().line_wrapper(font, font_size);
+    wrapped_rows(text, |line| {
+        wrapper
+            .wrap_line(&[LineFragment::text(line)], width, IndentAdjustment::NoIndent)
+            .map(|boundary| boundary.ix)
+            .filter(|&ix| ix > 0 && ix < line.len())
+            .collect()
+    })
+}
 
 impl Element for TextElement {
     type RequestLayoutState = ();
@@ -678,15 +728,28 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        let input = self.input.read(cx);
-        let rows = if input.multiline {
-            (input.content.matches('\n').count() + 1)
-                .clamp(MULTILINE_MIN_ROWS, MULTILINE_MAX_ROWS)
-        } else {
-            1
+        let line_height = window.line_height();
+        if !self.input.read(cx).multiline {
+            style.size.height = line_height.into();
+            return (window.request_layout(style, [], cx), ());
+        }
+        let input = self.input.clone();
+        let text_style = window.text_style();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let measure = move |known: Size<Option<Pixels>>, available: Size<AvailableSpace>, window: &mut Window, cx: &mut App| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let content = input.read(cx).shown();
+            let rows = match width {
+                Some(width) => rows_in_width(&content, width, text_style.font(), font_size, window).len(),
+                None => content.matches('\n').count() + 1,
+            };
+            let rows = rows.clamp(MULTILINE_MIN_ROWS, MULTILINE_MAX_ROWS);
+            size(width.unwrap_or_default(), line_height * rows as f32)
         };
-        style.size.height = (window.line_height() * rows as f32).into();
-        (window.request_layout(style, [], cx), ())
+        (window.request_measured_layout(style, measure), ())
     }
 
     fn prepaint(
@@ -715,16 +778,16 @@ impl Element for TextElement {
         let is_rtl = !input.multiline && !input.password && !input.content.is_empty() && crate::bidi::is_rtl(&input.content);
         let marked = input.marked_range.clone();
 
-        let mut lines: Vec<(usize, ShapedLine)> = Vec::new();
-        let mut start = 0usize;
+        let mut lines: Vec<(Range<usize>, ShapedLine)> = Vec::new();
         let text: &str = display_text.as_ref();
-        let segments: Vec<&str> = if input.multiline && !input.content.is_empty() {
-            text.split('\n').collect()
+        let rows = if input.multiline {
+            rows_in_width(text, bounds.size.width, style.font(), font_size, window)
         } else {
-            vec![text]
+            std::iter::once(0..text.len()).collect()
         };
-        for seg in segments {
-            let end = start + seg.len();
+        for row in rows {
+            let seg = &text[row.clone()];
+            let (start, end) = (row.start, row.end);
             let base = TextRun {
                 len: 0,
                 font: style.font(),
@@ -760,8 +823,7 @@ impl Element for TextElement {
             let line = window
                 .text_system()
                 .shape_line(SharedString::from(seg.to_string()), font_size, &runs, None);
-            lines.push((start, line));
-            start = end + 1;
+            lines.push((row, line));
         }
 
         let empty = input.content.is_empty();
@@ -770,7 +832,7 @@ impl Element for TextElement {
         } else {
             lines
                 .iter()
-                .rposition(|(st, _)| *st <= cursor)
+                .rposition(|(bytes, _)| bytes.start <= cursor)
                 .unwrap_or(0)
         };
         let first_line = if lines.len() > MULTILINE_MAX_ROWS {
@@ -789,8 +851,8 @@ impl Element for TextElement {
         let mut selections = Vec::new();
         let mut cursor_quad = None;
         if selected_range.is_empty() || empty {
-            let (st, line) = &lines[cursor_row];
-            let cx_pos = if empty { px(0.) } else { line.x_for_index(cursor - st) };
+            let (bytes, line) = &lines[cursor_row];
+            let cx_pos = if empty { px(0.) } else { line.x_for_index(cursor - bytes.start) };
             cursor_quad = Some(fill(
                 Bounds::new(
                     point(bounds.left() + x_offset + cx_pos, row_top(cursor_row) + px(1.)),
@@ -799,17 +861,18 @@ impl Element for TextElement {
                 self.caret_color,
             ));
         } else {
-            for (row, (st, line)) in lines.iter().enumerate() {
-                let end = input.line_end(*st);
-                let a = selected_range.start.max(*st);
+            for (row, (bytes, line)) in lines.iter().enumerate() {
+                let (st, end) = (bytes.start, bytes.end);
+                let wrapped = lines.get(row + 1).is_some_and(|(next, _)| next.start == end);
+                let a = selected_range.start.max(st);
                 let b = selected_range.end.min(end);
-                if a > b || (a == b && !(selected_range.start <= *st && selected_range.end > end)) {
+                if a > b || (a == b && !(selected_range.start <= st && selected_range.end > end)) {
                     continue;
                 }
                 let x0 = line.x_for_index(a - st);
                 let x1 = line.x_for_index(b - st);
                 // A selected line break shows as a small extra block after the line.
-                let extra = if selected_range.end > end && selected_range.start <= end {
+                let extra = if !wrapped && selected_range.end > end && selected_range.start <= end {
                     px(4.)
                 } else {
                     px(0.)
@@ -1012,6 +1075,14 @@ fn mask(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_lines_take_several_rows() {
+        let every_4 = |line: &str| (4..line.len()).step_by(4).collect();
+        assert_eq!(wrapped_rows("abcdefghi\n\nxy", every_4), [0..4, 4..8, 8..9, 10..10, 11..13]);
+        assert_eq!(wrapped_rows("", |_| Vec::new()), [0..0]);
+        assert_eq!(wrapped_rows("a\n", |_| Vec::new()), [0..1, 2..2]);
+    }
 
     #[test]
     fn a_password_is_shown_as_stars() {

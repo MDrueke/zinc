@@ -247,6 +247,33 @@ fn keys_typed_in_the_panel_do_not_reach_the_pdf(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_long_question_wraps_in_its_box(cx: &mut TestAppContext) {
+    let mut r = rig(cx, "side-panel-wrap", 2);
+    r.click("topbar-plugin-panel-0");
+    r.push(question_form(""));
+    let panel = r.cx.debug_bounds("plugin-side-panel").unwrap();
+    r.cx.simulate_click(point(panel.center().x, panel.bottom() - px(24.)), Modifiers::default());
+    let text = "one two three four five six seven eight nine ten ".repeat(3);
+    r.cx.simulate_input(&text);
+    r.look();
+    // Up and Down go to the next row of the same line.
+    let at = |r: &Rig<'_>, mark: char| r.typed()[0]["value"]["val"].as_str().unwrap().find(mark).unwrap();
+    r.cx.simulate_keystrokes("up");
+    r.cx.simulate_input("A");
+    r.look();
+    assert!((20..text.len() - 10).contains(&at(&r, 'A')), "in an upper row, not at {}", at(&r, 'A'));
+    r.cx.simulate_keystrokes("down");
+    r.cx.simulate_input("B");
+    assert!(at(&r, 'B') > at(&r, 'A') + 10);
+    // The box has grown to four rows. A click in the first one lands there.
+    r.look();
+    let top = r.cx.debug_bounds("plugin-side-panel").unwrap().bottom() - px(80.);
+    r.cx.simulate_click(point(panel.center().x, top), Modifiers::default());
+    r.cx.simulate_input("C");
+    assert!((1..60).contains(&at(&r, 'C')), "in the first row, not at {}", at(&r, 'C'));
+}
+
+#[gpui::test]
 fn the_plugin_reads_the_pages_and_goes_to_one(cx: &mut TestAppContext) {
     // Pages past the first 120 are read from the file only when asked for.
     let mut r = rig(cx, "side-panel-pages", 125);

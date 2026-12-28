@@ -16,6 +16,7 @@ Structured around [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)
 - **Chinese title sample plugin** (#73, @Durees) lets you review a local Ollama translation and save it in Extra while keeping the original title.
 
 ### Changed
+- **Long lines wrap in text boxes with several lines:** for example in the boxes for abstracts and notes. Before, they ran out of the box on the right.
 - **Less battery and disk use while Zinc is idle (#88, @MDrueke):** Better BibTeX, two-way `.bib` auto-exports, watched documents, local Zotero sync and the edge citation sidebar no longer wake Zinc or open the library database again and again when nothing has changed.
 - **A menu for each attachment (#76, @alberti42):** right-click an attachment or a note below an item, or press `Shift+F10`, to open the file, open it in your default app, show it in Finder, Explorer or your file manager, rename it, or move only this one to the Trash. **More actions** in the item pane has the same entries.
 - **Moving through papers with one section in view (#64, @alberti42):** each paper you select now starts at the top of the section whose tab is highlighted in the item pane, whether you clicked the tab or scrolled there. A click on a tab, such as **Tags** or **Related**, brings its section to the very top. Before, the last sections often stopped halfway, and each paper showed a different place.
