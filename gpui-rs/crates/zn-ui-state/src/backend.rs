@@ -1485,6 +1485,8 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
             .plugin_ui_host()
             .tell_with(Some(Arc::clone(&window_news)));
+        #[cfg(not(target_arch = "wasm32"))]
+        plugin_reader_host.tell_with(Arc::clone(&window_news));
         let mut state = Self {
             db,
             db_path,

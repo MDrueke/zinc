@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use zn_base::wake_signal::WakeSignal;
 use crate::sandbox::ComponentImportError;
 
 type HostResult<T = Value> = Result<T, ComponentImportError>;
@@ -319,6 +320,8 @@ struct ReaderHostState {
     actions: VecDeque<ReaderControlAction>,
     /// Where `get-page-text` finds the pages of a reader, by reader id.
     page_text_sources: BTreeMap<String, PageTextSource>,
+    /// Raised for every queued action, so that an idle window carries it out at once.
+    news: Option<Arc<WakeSignal>>,
 }
 
 impl Default for ReaderHostState {
@@ -329,6 +332,7 @@ impl Default for ReaderHostState {
             theme_choice: ReaderThemeChoice::default(),
             actions: VecDeque::new(),
             page_text_sources: BTreeMap::new(),
+            news: None,
         }
     }
 }
@@ -392,6 +396,11 @@ impl std::fmt::Debug for PluginReaderHost {
 impl PluginReaderHost {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Raises `news` whenever a plugin asks the reader for something.
+    pub fn tell_with(&self, news: Arc<WakeSignal>) {
+        self.lock().news = Some(news);
     }
 
     fn lock(&self) -> MutexGuard<'_, ReaderHostState> {
@@ -508,6 +517,9 @@ impl PluginReaderHost {
             st.actions.pop_front();
         }
         st.actions.push_back(action);
+        if let Some(news) = &st.news {
+            news.raise();
+        }
     }
 }
 
@@ -1396,6 +1408,22 @@ mod tests {
         host.update_reader("reader-a", |r| r.selection = Some(text.clone()));
         host.sync_readers(vec![snapshot("pdf", "ATT2")]);
         assert_eq!(selected(), Value::Null);
+    }
+
+    #[test]
+    fn a_request_to_go_to_a_page_wakes_the_window() {
+        let snapshot = |kind: &str, attachment: &str| {
+            ReaderSnapshot::basic("reader-a", kind, attachment, 1, None, "Demo", false, true)
+        };
+        let host = PluginReaderHost::new();
+        let news = Arc::new(WakeSignal::default());
+        host.tell_with(Arc::clone(&news));
+        host.sync_readers(vec![snapshot("pdf", "ATT1")]);
+        let seen = news.seen();
+        let args = [json!("reader-a"), json!({ "pageIndex": 3 }), json!({ "skipHistory": false })];
+        dispatch_reader_import(&host, "p", "navigate", &args, &|_| true).unwrap().unwrap();
+        assert_ne!(news.seen(), seen);
+        assert_eq!(host.drain_actions().len(), 1);
     }
 
     #[test]
