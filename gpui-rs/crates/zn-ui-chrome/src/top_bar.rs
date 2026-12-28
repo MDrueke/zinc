@@ -1563,6 +1563,44 @@ impl TopBarView {
         strip
     }
 
+    /// Shows and hides the side panels of plugins that go with the tab on screen.
+    fn plugin_panel_buttons(
+        &self,
+        size: f32,
+        icon_size: f32,
+        theme: &ThemeTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (size, icon_size, theme, cx);
+            Vec::new()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let buttons: Vec<_> =
+                self.state.read(cx).plugin_side_panel_buttons().cloned().collect();
+            buttons
+                .into_iter()
+                .enumerate()
+                .map(|(index, panel)| {
+                    let id = ("topbar-plugin-panel", index);
+                    icon_button(id, &panel.icon, size, icon_size, panel.open, false, theme)
+                        .debug_selector(move || format!("topbar-plugin-panel-{index}"))
+                        .aria_label(panel.title.clone())
+                        .tooltip(topbar_tooltip(panel.title.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.update(cx, |st, cx| {
+                                let (plugin, id) = (&panel.plugin_id, &panel.panel_id);
+                                st.show_plugin_side_panel(plugin, id, !panel.open, cx);
+                            });
+                        }))
+                        .into_any_element()
+                })
+                .collect()
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_right_controls(
         &self,
@@ -1615,6 +1653,7 @@ impl TopBarView {
                         })),
                     ),
             )
+            .children(self.plugin_panel_buttons(split_btn_size, split_icon_size, theme, cx))
             // Split side by side
             .child(
                 icon_button(
@@ -1698,6 +1737,8 @@ struct TopBarObserveSnapshot {
     library_read_only: bool,
     library_read_only_reason: Option<String>,
     first_run_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    plugin_panels: Vec<zn_ui_state::backend::PluginSidePanelButton>,
     theme_sig: u64,
 }
 
@@ -1724,6 +1765,8 @@ impl TopBarObserveSnapshot {
             library_read_only: st.library_read_only,
             library_read_only_reason: st.library_read_only_reason.clone(),
             first_run_open: matches!(st.open_dialog, Some(ActiveDialog::FirstRun)),
+            #[cfg(not(target_arch = "wasm32"))]
+            plugin_panels: st.plugin_side_panel_buttons().cloned().collect(),
             theme_sig: crate::sidebar::hash_theme_sig(st, theme),
         }
     }

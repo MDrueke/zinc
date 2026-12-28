@@ -23,7 +23,7 @@ struct Rig<'a> {
 }
 
 /// A PDF of `pages` letter pages, each with two lines of text in Helvetica.
-fn text_pdf(pages: usize) -> Vec<u8> {
+pub(crate) fn text_pdf(pages: usize) -> Vec<u8> {
     let mut bodies: Vec<Vec<u8>> = Vec::new();
     let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
     bodies.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());

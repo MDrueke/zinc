@@ -165,6 +165,10 @@ pub use reference_updates::{ReferenceUpdateEntry, ReferenceUpdateSession};
 #[cfg(not(target_arch = "wasm32"))]
 mod plugin_events;
 #[cfg(not(target_arch = "wasm32"))]
+mod plugin_side_panels;
+#[cfg(not(target_arch = "wasm32"))]
+pub use plugin_side_panels::{PluginSidePanel, PluginSidePanelButton};
+#[cfg(not(target_arch = "wasm32"))]
 pub use plugin_events::PLUGIN_TIMER_DEADLINE_MS;
 #[cfg(not(target_arch = "wasm32"))]
 pub use zn_wasm_runtime::{EventOutcome, PluginEventReport};
@@ -279,6 +283,8 @@ pub struct AppState {
     #[cfg(not(target_arch = "wasm32"))]
     plugin_sections_rendering: bool,
     plugin_columns: plugin_columns::PluginColumnsState,
+    #[cfg(not(target_arch = "wasm32"))]
+    plugin_side_panels: plugin_side_panels::PluginSidePanels,
     services: ServicesManager,
 
     // Tabs & layout
@@ -1503,6 +1509,8 @@ impl AppState {
             #[cfg(not(target_arch = "wasm32"))]
             plugin_sections_rendering: false,
             plugin_columns: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            plugin_side_panels: Default::default(),
             services,
             active_tab: ActiveTab::Library,
             reader_tabs: Vec::new(),

@@ -82,7 +82,7 @@ pub use host_bridge::set_app_in_focus;
 pub use host_extend::{ExtendRegistry, SharedExtendRegistry};
 #[cfg(not(target_arch = "wasm32"))]
 pub use host_reader::{
-    dispatch_reader_import, PluginReaderHost, ReaderControlAction, ReaderSnapshot,
+    dispatch_reader_import, PageTextSource, PluginReaderHost, ReaderControlAction, ReaderSnapshot,
     ReaderThemeChoice, ReaderThemeSpec,
 };
 #[cfg(not(target_arch = "wasm32"))]

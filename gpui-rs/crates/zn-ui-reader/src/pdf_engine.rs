@@ -498,6 +498,31 @@ impl Drop for PdfDocumentData {
 }
 
 impl PdfDocumentData {
+    /// The plain text of `pages` (page indexes) with the page size in points. Pages past
+    /// [`OPEN_WORD_PAGES`] are pulled out of the PDF now, so call it off the UI thread for those.
+    /// Indexes past the end are left out.
+    pub fn text_of_pages(&self, pages: &[usize]) -> Vec<(usize, (f32, f32), String)> {
+        let known = |page: usize| self.page_texts.get(page).filter(|text| !text.is_empty());
+        let missing: Vec<usize> = pages
+            .iter()
+            .copied()
+            .filter(|&page| page < self.page_count() && known(page).is_none())
+            .collect();
+        let read: std::collections::HashMap<usize, String> = self
+            .words_of_pages(&missing)
+            .into_iter()
+            .map(|(page, words)| (page, words_to_plain_text(&words)))
+            .collect();
+        pages
+            .iter()
+            .filter(|&&page| page < self.page_count())
+            .map(|&page| {
+                let text = known(page).or_else(|| read.get(&page)).cloned().unwrap_or_default();
+                (page, self.page_dims.get(page).copied().unwrap_or_default(), text)
+            })
+            .collect()
+    }
+
     /// The words of `pages` (page indexes), pulled out of the PDF now: for pages past
     /// [`OPEN_WORD_PAGES`], which have none in [`Self::page_words`]. Pages that cannot be read
     /// come back empty; indexes past the end are left out. Slow for many pages: call it off

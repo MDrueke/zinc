@@ -317,6 +317,8 @@ struct ReaderHostState {
     themes: Vec<ReaderThemeSpec>,
     theme_choice: ReaderThemeChoice,
     actions: VecDeque<ReaderControlAction>,
+    /// Where `get-page-text` finds the pages of a reader, by reader id.
+    page_text_sources: BTreeMap<String, PageTextSource>,
 }
 
 impl Default for ReaderHostState {
@@ -326,6 +328,7 @@ impl Default for ReaderHostState {
             themes: builtin_reader_themes(),
             theme_choice: ReaderThemeChoice::default(),
             actions: VecDeque::new(),
+            page_text_sources: BTreeMap::new(),
         }
     }
 }
@@ -366,6 +369,10 @@ fn builtin_reader_themes() -> Vec<ReaderThemeSpec> {
         },
     ]
 }
+
+/// Reads the text of the given pages (0-based) of one open document: page, width and height in
+/// points, text. Pages it does not know are left out. It is called on the plugin's thread.
+pub type PageTextSource = Arc<dyn Fn(&[u32]) -> Vec<(u32, f32, f32, String)> + Send + Sync>;
 
 /// Thread-safe host for `zinc:plugin/reader` state reads and control commands.
 #[derive(Clone, Default)]
@@ -459,6 +466,8 @@ impl PluginReaderHost {
             }
             st.readers.push(snap);
         }
+        let ReaderHostState { readers, page_text_sources, .. } = &mut *st;
+        page_text_sources.retain(|id, _| readers.iter().any(|r| r.id == *id));
     }
 
     /// Updates a single tracked reader snapshot in place (called by the active PDF/EPUB view).
@@ -467,6 +476,16 @@ impl PluginReaderHost {
         if let Some(r) = st.readers.iter_mut().find(|r| r.id == reader_id) {
             f(r);
         }
+    }
+
+    /// Says where the text of an open document comes from (`None`: the document is closed). Nothing
+    /// is read before a plugin asks.
+    pub fn set_page_text_source(&self, reader_id: &str, source: Option<PageTextSource>) {
+        let mut st = self.lock();
+        match source {
+            Some(source) => st.page_text_sources.insert(reader_id.to_owned(), source),
+            None => st.page_text_sources.remove(reader_id),
+        };
     }
 
     /// Drains all queued reader control actions in FIFO order.
@@ -613,16 +632,35 @@ pub fn dispatch_reader_import(
                         .collect()
                 })
                 .unwrap_or_default();
-            let st = host.lock();
-            let r = st
-                .readers
-                .iter()
-                .find(|r| r.id == id)
-                .ok_or_else(|| not_found_reader(id))?;
+            let (known, source) = {
+                let st = host.lock();
+                let r = st
+                    .readers
+                    .iter()
+                    .find(|r| r.id == id)
+                    .ok_or_else(|| not_found_reader(id))?;
+                (r.page_texts.clone(), st.page_text_sources.get(id).cloned())
+            };
+            // Without the lock: the pages of a long document take a while.
+            let mut read: BTreeMap<u32, Value> = source
+                .map(|source| source(&pages))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(page, width, height, text)| {
+                    let page_text = json!({
+                        "pageIndex": page,
+                        "width": width,
+                        "height": height,
+                        "text": text,
+                        "words": [],
+                    });
+                    (page, page_text)
+                })
+                .collect();
             let out: Vec<Value> = pages
                 .into_iter()
                 .map(|page| {
-                    r.page_texts.get(&page).cloned().unwrap_or_else(|| {
+                    known.get(&page).cloned().or_else(|| read.remove(&page)).unwrap_or_else(|| {
                         json!({
                             "pageIndex": page,
                             "width": 612.0,

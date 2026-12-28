@@ -933,6 +933,8 @@ pub struct UiSurface {
     pub request: Option<UiAction>,
     /// Open dialogs, oldest first.
     pub dialogs: Vec<OpenDialogView>,
+    /// Side panels on screen or hidden behind another tab, oldest first. They have no buttons.
+    pub panels: Vec<OpenDialogView>,
 }
 
 /// The named inputs of a UI tree with their initial values, in tree order.
@@ -1066,6 +1068,8 @@ struct DialogEntry {
     width: f32,
     modal: bool,
     dismiss_on_escape: bool,
+    /// A side panel: it stays until the app closes it, and the plugin cannot close it as a dialog.
+    docked: bool,
     tree: WitUiTree,
     buttons: Vec<DialogButton>,
     hidden_buttons: HashSet<String>,
@@ -1177,6 +1181,10 @@ impl State {
 
     fn changed(&mut self) {
         self.revision += 1;
+        // An idle window draws what a plugin pushed without waiting for its next regular check.
+        if let Some(news) = &self.news {
+            news.raise();
+        }
     }
 
     /// The named inputs of a dialog: what the tree starts them with, overlaid with what the user entered.
@@ -1736,7 +1744,7 @@ impl PluginUiHost {
         let mine: Vec<&DialogEntry> = st
             .dialogs
             .values()
-            .filter(|d| d.plugin_id == plugin_id)
+            .filter(|d| d.plugin_id == plugin_id && !d.docked)
             .collect();
         if dialog.modal && mine.iter().any(|d| d.modal) {
             return Err(ComponentImportError::limit_exceeded(
@@ -1757,6 +1765,7 @@ impl PluginUiHost {
                 width: dialog.width,
                 modal: dialog.modal,
                 dismiss_on_escape: dialog.dismiss_on_escape,
+                docked: false,
                 tree: dialog.content.clone(),
                 buttons: dialog.buttons.clone(),
                 hidden_buttons: HashSet::new(),
@@ -1769,6 +1778,50 @@ impl PluginUiHost {
             dialog,
         });
         Ok(instance)
+    }
+
+    /// Opens an empty side panel of `plugin_id`. The caller mounts the plugin's view into it, and
+    /// `push` and the results of `ui-events` calls change what it shows, as for a dialog.
+    pub fn open_panel(&self, plugin_id: &str, title: &str, width: f32) -> InstanceId {
+        let mut st = self.lock();
+        let instance = st.alloc_instance();
+        st.dialogs.insert(
+            instance,
+            DialogEntry {
+                plugin_id: plugin_id.to_owned(),
+                title: title.to_owned(),
+                width,
+                modal: false,
+                dismiss_on_escape: false,
+                docked: true,
+                tree: WitUiTree {
+                    rev: 0,
+                    styles: Vec::new(),
+                    root: json!({ "type": "box" }),
+                },
+                buttons: Vec::new(),
+                hidden_buttons: HashSet::new(),
+            },
+        );
+        st.changed();
+        instance
+    }
+
+    /// The side panel is gone. Returns the `unmount` its plugin gets, or `None` when it was gone already.
+    pub fn close_panel(&self, instance: InstanceId) -> Option<UiDelivery> {
+        let mut st = self.lock();
+        if !st.dialogs.get(&instance).is_some_and(|d| d.docked) {
+            return None;
+        }
+        let panel = st.dialogs.remove(&instance)?;
+        st.form_values.remove(&instance);
+        st.changed();
+        Some(UiDelivery {
+            plugin_id: panel.plugin_id,
+            instance,
+            events: Vec::new(),
+            unmount: true,
+        })
     }
 
     /// `ui.update-dialog`. `Ok(false)` when the plugin has no such dialog (it was closed): nothing happens. A patch
@@ -1818,32 +1871,41 @@ impl PluginUiHost {
             })
     }
 
+    /// Grows with every change to what plugins show ([`UiSurface::revision`]).
+    pub fn surface_revision(&self) -> u64 {
+        self.lock().revision
+    }
+
     /// What to draw, or `None` when nothing changed since `seen` (a [`UiSurface::revision`], 0 at first).
     pub fn surface_since(&self, seen: u64) -> Option<UiSurface> {
         let st = self.lock();
         if st.revision == seen {
             return None;
         }
-        let mut dialogs: Vec<OpenDialogView> = st
-            .dialogs
-            .iter()
-            .map(|(instance, d)| OpenDialogView {
-                plugin_id: d.plugin_id.clone(),
-                instance: *instance,
-                title: d.title.clone(),
-                tree: d.tree.clone(),
-                buttons: d
-                    .buttons
-                    .iter()
-                    .filter(|b| !d.hidden_buttons.contains(&b.id))
-                    .cloned()
-                    .collect(),
-                width: d.width,
-                modal: d.modal,
-                dismiss_on_escape: d.dismiss_on_escape,
-            })
-            .collect();
-        dialogs.sort_by_key(|d| d.instance);
+        let views = |docked: bool| {
+            let mut views: Vec<OpenDialogView> = st
+                .dialogs
+                .iter()
+                .filter(|(_, d)| d.docked == docked)
+                .map(|(instance, d)| OpenDialogView {
+                    plugin_id: d.plugin_id.clone(),
+                    instance: *instance,
+                    title: d.title.clone(),
+                    tree: d.tree.clone(),
+                    buttons: d
+                        .buttons
+                        .iter()
+                        .filter(|b| !d.hidden_buttons.contains(&b.id))
+                        .cloned()
+                        .collect(),
+                    width: d.width,
+                    modal: d.modal,
+                    dismiss_on_escape: d.dismiss_on_escape,
+                })
+                .collect();
+            views.sort_by_key(|d| d.instance);
+            views
+        };
         Some(UiSurface {
             revision: st.revision,
             request: st
@@ -1851,7 +1913,8 @@ impl PluginUiHost {
                 .values()
                 .find(|p| p.answer.is_none())
                 .map(|p| p.action.clone()),
-            dialogs,
+            dialogs: views(false),
+            panels: views(true),
         })
     }
 
@@ -1867,7 +1930,7 @@ impl PluginUiHost {
         if !st
             .dialogs
             .get(&instance)
-            .is_some_and(|d| d.plugin_id == plugin_id)
+            .is_some_and(|d| d.plugin_id == plugin_id && !d.docked)
         {
             return false;
         }
@@ -4263,6 +4326,33 @@ mod tests {
         assert!(host
             .surface_since(next.revision)
             .is_some_and(|s| s.dialogs.is_empty()));
+    }
+
+    #[test]
+    fn a_side_panel_is_filled_like_a_dialog_but_is_none() {
+        let host = PluginUiHost::new();
+        let panel = host.open_panel("a", "Chat", 300.);
+        let before = host.surface_revision();
+        let update = json!({ "content": { "tag": "json", "val": "{\"root\":{\"type\":\"text\",\"text\":\"hi\"}}" } });
+        dispatch_ui_import(&host, "a", "push", &[json!(panel), update.clone()], &|_| true).unwrap();
+        assert!(host.surface_revision() > before);
+        let surface = host.surface_since(0).expect("surface");
+        assert!(surface.dialogs.is_empty());
+        assert_eq!(surface.panels.len(), 1);
+        assert_eq!(surface.panels[0].tree.root["text"], "hi");
+
+        // Neither the plugin nor another one can take it away or write into it as a dialog.
+        let _ = dispatch_ui_import(&host, "a", "close-dialog", &[json!(panel), Value::Null], &|_| true);
+        host.drain_actions();
+        assert!(host.owns_instance("a", panel));
+        let _ = dispatch_ui_import(&host, "b", "push", &[json!(panel), update], &|_| true);
+        assert_eq!(host.surface_since(0).unwrap().panels[0].tree.root["text"], "hi");
+        assert!(!host.owns_instance("b", panel));
+
+        let gone = host.close_panel(panel).expect("open");
+        assert_eq!((gone.plugin_id.as_str(), gone.unmount, gone.events.len()), ("a", true, 0));
+        assert!(host.close_panel(panel).is_none());
+        assert!(host.surface_since(0).unwrap().panels.is_empty());
     }
 
     #[test]

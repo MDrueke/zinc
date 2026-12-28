@@ -1,16 +1,19 @@
 //! What plugins put on screen besides toasts: `ui.open-dialog` content, `ui.alert`, `ui.confirm`, `ui.prompt`
-//! and `ui.popup-menu`.
+//! and `ui.popup-menu`, and the side panels plugins dock beside a tab (`extend.register-side-panel`).
 //!
 //! The state lives in the plugin UI host; this view draws its [`UiSurface`] and reports what the user did. Calls
 //! into the plugin run off the UI thread (`AppState::deliver_plugin_ui`), so nothing here waits for one.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{
     div, point, px, rgba, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
-    ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Toggled, Window,
+    FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement, InteractiveText, IntoElement,
+    KeyDownEvent, Keystroke, MouseButton, ParentElement, Pixels, Point, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Toggled,
+    UnderlineStyle, Window,
 };
 use serde_json::{json, Value};
 use zn_ui_state::backend::plugin_host_ui::{
@@ -23,6 +26,8 @@ use zn_ui_theme::{
     button, focus_ring_shadows, icon, icon_button, is_tab_key, toggle_switch, ButtonVariant,
     TextInputEvent, ThemeTokens, WhenExt, ZnTextInput,
 };
+
+use super::plugin_markdown::{self, Block, BlockKind};
 
 /// Width of alerts, questions and prompts.
 const QUESTION_WIDTH: f32 = 440.;
@@ -37,20 +42,28 @@ pub(crate) fn layer(
     cx: &mut App,
 ) -> Option<Entity<PluginHostDialogs>> {
     let state = state.clone();
-    let view = window.use_keyed_state("plugin-host-dialogs", cx, |_, cx| PluginHostDialogs {
-        state,
-        host: None,
-        surface: UiSurface::default(),
-        shown: None,
-        fields: HashMap::new(),
-        local: HashMap::new(),
-        checkbox: false,
-        menu_at: Point::default(),
-        focus: cx.focus_handle(),
-        restore_focus: None,
+    let view = window.use_keyed_state("plugin-host-dialogs", cx, |_, cx| {
+        PluginHostDialogs::new(state, None, cx)
     });
     view.update(cx, |this, cx| this.refresh(window, cx));
     view.read(cx).shown.is_some().then(|| view.clone())
+}
+
+/// The view of one open side panel, to dock beside the tab on screen. Call it on every render, like
+/// [`layer`].
+pub fn side_panel(
+    state: &Entity<AppState>,
+    instance: InstanceId,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyView {
+    let state = state.clone();
+    let id = SharedString::from(format!("plugin-side-panel-{instance}"));
+    let view = window.use_keyed_state(id, cx, |_, cx| {
+        PluginHostDialogs::new(state, Some(instance), cx)
+    });
+    view.update(cx, |this, cx| this.refresh(window, cx));
+    view.into()
 }
 
 /// What is on top.
@@ -94,6 +107,12 @@ pub(crate) struct PluginHostDialogs {
     menu_at: Point<Pixels>,
     focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
+    /// This view is the side panel with this instance, and shows nothing else.
+    docked: Option<InstanceId>,
+    /// The `scroll` nodes of a side panel by node path, and whether they were at their end.
+    scrolls: RefCell<HashMap<String, ScrollHandle>>,
+    /// Markdown on screen, taken apart, by its source.
+    markdown: RefCell<HashMap<String, Rc<Vec<Block>>>>,
 }
 
 fn text_of(node: &Value, key: &str) -> String {
@@ -360,6 +379,54 @@ fn embed_component_title(component: &str) -> &'static str {
 }
 
 impl PluginHostDialogs {
+    fn new(state: Entity<AppState>, docked: Option<InstanceId>, cx: &mut Context<Self>) -> Self {
+        Self {
+            state,
+            host: None,
+            surface: UiSurface::default(),
+            shown: None,
+            fields: HashMap::new(),
+            local: HashMap::new(),
+            checkbox: false,
+            menu_at: Point::default(),
+            focus: cx.focus_handle(),
+            restore_focus: None,
+            docked,
+            scrolls: RefCell::default(),
+            markdown: RefCell::default(),
+        }
+    }
+
+    /// The side panel's content changed: keep `stickToEnd` areas at their end when they were there,
+    /// and forget Markdown that is gone.
+    fn follow_content(&self) {
+        let Some(panel) = self.top_dialog() else {
+            return;
+        };
+        let mut sources = Vec::new();
+        let mut at_end = Vec::new();
+        let mut nodes = vec![(&panel.tree.root, String::new())];
+        while let Some((node, path)) = nodes.pop() {
+            if let Some(source) = node.get("source").and_then(Value::as_str) {
+                sources.push(source);
+            }
+            for (index, child) in children(node).iter().enumerate() {
+                nodes.push((child, format!("{path}/{index}")));
+            }
+            if node_flag(node, "stickToEnd") {
+                at_end.push(path);
+            }
+        }
+        self.markdown.borrow_mut().retain(|source, _| sources.contains(&source.as_str()));
+        let mut scrolls = self.scrolls.borrow_mut();
+        for path in at_end {
+            let scroll = scrolls.entry(path).or_default();
+            if -scroll.offset().y + px(24.) >= scroll.max_offset().y {
+                scroll.scroll_to_bottom();
+            }
+        }
+    }
+
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(host) = self.state.read(cx).try_plugin_ui_host() {
             self.host = Some(host);
@@ -371,6 +438,15 @@ impl PluginHostDialogs {
             return;
         };
         self.surface = surface;
+        if let Some(instance) = self.docked {
+            // A panel never takes the keyboard away from what the user is doing.
+            let open = self.surface.panels.iter().any(|p| p.instance == instance);
+            self.surface.request = None;
+            self.shown = open.then_some(Shown::Dialog(instance));
+            self.sync_fields(&host, cx);
+            self.follow_content();
+            return;
+        }
         let shown = match self.surface.request.as_ref().and_then(UiAction::request_id) {
             Some(request) => Some(Shown::Request(request)),
             None => self.surface.dialogs.last().map(|d| Shown::Dialog(d.instance)),
@@ -404,7 +480,11 @@ impl PluginHostDialogs {
     fn top_dialog(&self) -> Option<&OpenDialogView> {
         match self.shown {
             Some(Shown::Dialog(instance)) => {
-                self.surface.dialogs.iter().find(|d| d.instance == instance)
+                let views = match self.docked {
+                    Some(_) => &self.surface.panels,
+                    None => &self.surface.dialogs,
+                };
+                views.iter().find(|d| d.instance == instance)
             }
             _ => None,
         }
@@ -571,6 +651,7 @@ impl PluginHostDialogs {
 
     fn on_input(&mut self, key: &str, event: &TextInputEvent, cx: &mut Context<Self>) {
         match (self.shown, event) {
+            (_, TextInputEvent::Cancel) if self.docked.is_some() => {}
             (_, TextInputEvent::Cancel) => {
                 self.state.update(cx, |st, cx| {
                     st.dismiss_plugin_ui(cx);
@@ -620,6 +701,7 @@ impl PluginHostDialogs {
             return;
         };
         if self.submit_form(&path, cx) {
+            self.reset_panel_fields(cx);
             return;
         }
         let Some(dialog) = self.top_dialog() else {
@@ -671,16 +753,7 @@ impl PluginHostDialogs {
             let target = node.get("target");
             let url = target.and_then(|t| t.get("url")).and_then(Value::as_str);
             if let Some(url) = url.filter(|u| super::mj_is_safe_http_url(u)) {
-                if let Err(err) = super::open_browser_url(url, cx) {
-                    self.state.update(cx, |st, cx| {
-                        st.toast(
-                            "Could not open the link",
-                            Some(err),
-                            zn_ui_state::ToastKind::Error,
-                            cx,
-                        );
-                    });
-                }
+                self.open_url(url, cx);
             } else if let Some(handler) = target
                 .and_then(|t| t.get("handler"))
                 .and_then(Value::as_str)
@@ -692,8 +765,60 @@ impl PluginHostDialogs {
         if let Some(handler) = handler(&node, "press") {
             self.emit(&node, handler, "press", json!({ "tag": "none" }), cx);
         }
-        if node_flag(&node, "submit") {
-            self.submit_form(path, cx);
+        if node_flag(&node, "submit") && self.submit_form(path, cx) {
+            self.reset_panel_fields(cx);
+        }
+    }
+
+    /// A dialog closes once its form is sent; a side panel stays, so its text boxes go back to what
+    /// the plugin's tree says.
+    fn reset_panel_fields(&mut self, cx: &mut Context<Self>) {
+        let (Some(instance), Some(host)) = (self.docked, &self.host) else {
+            return;
+        };
+        let mut names = Vec::new();
+        if let Some(panel) = self.top_dialog() {
+            collect_fields(&panel.tree.root, "", &[], &mut names);
+        }
+        for spec in names {
+            if let Some(field) = self.fields.get(&spec.key) {
+                field.input.update(cx, |input, cx| input.set_text(spec.tree_value.clone(), cx));
+            }
+            if let Some(name) = &spec.name {
+                host.set_form_value(instance, name, FormValue::Text(spec.tree_value));
+            }
+        }
+        cx.notify();
+    }
+
+    /// A link in Markdown: to the plugin when it asked for links, else to the browser.
+    fn follow_link(&mut self, path: &str, href: &str, cx: &mut Context<Self>) {
+        let Some(node) = self
+            .top_dialog()
+            .and_then(|d| node_at(&d.tree.root, path))
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(handler) = node.get("linkHandler").and_then(Value::as_str) {
+            let message = json!({ "href": href }).to_string();
+            let payload = json!({ "tag": "message", "val": message });
+            self.emit(&node, handler.to_owned(), "press", payload, cx);
+        } else if super::mj_is_safe_http_url(href) {
+            self.open_url(href, cx);
+        }
+    }
+
+    fn open_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Err(err) = super::open_browser_url(url, cx) {
+            self.state.update(cx, |st, cx| {
+                st.toast(
+                    "Could not open the link",
+                    Some(err),
+                    zn_ui_state::ToastKind::Error,
+                    cx,
+                );
+            });
         }
     }
 
@@ -1041,10 +1166,15 @@ impl PluginHostDialogs {
                         .is_some_and(|d| d.starts_with("row"));
                 let mut el = div().flex().gap(px(8.)).w_full();
                 el = if row {
-                    el.flex_row().flex_wrap().items_center()
+                    let wraps = node.pointer("/style/wrap").and_then(Value::as_bool);
+                    let el = el.flex_row().items_center();
+                    if wraps == Some(false) { el } else { el.flex_wrap() }
                 } else {
                     el.flex_col()
                 };
+                if kind == "card" {
+                    el = el.rounded(px(theme.radius_md)).bg(theme.muted).p(px(8.));
+                }
                 for key in ["title", "caption"] {
                     let text = text_of(node, key);
                     if !text.is_empty() {
@@ -1056,13 +1186,31 @@ impl PluginHostDialogs {
                 });
                 for (index, child) in children(node).iter().enumerate() {
                     if selected.is_none_or(|s| s == index) {
-                        el = el.child(self.render_node(
-                            child,
-                            &format!("{path}/{index}"),
-                            theme,
-                            cx,
-                        ));
+                        let drawn =
+                            self.render_node(child, &format!("{path}/{index}"), theme, cx);
+                        let grow = child.pointer("/style/flexGrow").and_then(Value::as_f64);
+                        el = if row && grow.is_some_and(|grow| grow > 0.) {
+                            el.child(div().flex_1().min_w_0().child(drawn))
+                        } else {
+                            el.child(drawn)
+                        };
                     }
+                }
+                // Only a side panel has a height of its own that content can be too long for.
+                if self.docked.is_some() && kind == "scroll" {
+                    let scroll = self.scrolls.borrow_mut().entry(path.to_owned()).or_default().clone();
+                    return div()
+                        .id(id)
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .child(el)
+                        .into_any_element();
+                }
+                if self.docked.is_some() && path.is_empty() {
+                    el = el.flex_1().min_h_0();
                 }
                 el.into_any_element()
             }
@@ -1137,6 +1285,9 @@ impl PluginHostDialogs {
                 }
                 .into_any_element()
             }
+            "rich-text" if node.get("format").and_then(Value::as_str) == Some("markdown") => {
+                self.render_markdown(node, path, theme, cx)
+            }
             "rich-text" | "code" => {
                 let source = node.get("source").and_then(Value::as_str).unwrap_or("");
                 let mut el = line(source.to_owned(), 12., false);
@@ -1154,7 +1305,10 @@ impl PluginHostDialogs {
                 .border_1()
                 .border_color(theme.border_soft)
                 .p(px(8.))
-                .child(line(text_of(node, "title"), 12.5, false).font_weight(FontWeight::SEMIBOLD))
+                .when(!text_of(node, "title").is_empty(), |el| {
+                    let title = line(text_of(node, "title"), 12.5, false);
+                    el.child(title.font_weight(FontWeight::SEMIBOLD))
+                })
                 .child(line(text_of(node, "message"), 12.5, false))
                 .into_any_element(),
             "progress" => {
@@ -1192,7 +1346,23 @@ impl PluginHostDialogs {
                     Some("ghost" | "link") => ButtonVariant::Ghost,
                     _ => ButtonVariant::Outline,
                 };
-                let mut el = button(id, text_of(node, "label"), None, variant, 28., theme);
+                let label = text_of(node, "label");
+                let symbol = node.get("icon").and_then(Value::as_str);
+                let hint = text_of(node, "tooltip");
+                let mut el = match symbol {
+                    Some(symbol) if label.is_empty() => {
+                        let name = match node.pointer("/a11y/label").map(default_ui_text) {
+                            Some(name) if !name.is_empty() => name,
+                            _ => hint.clone(),
+                        };
+                        let primary = matches!(variant, ButtonVariant::Primary);
+                        icon_button(id, symbol, 28., 15., false, primary, theme).aria_label(name)
+                    }
+                    _ => button(id, label, symbol, variant, 28., theme),
+                };
+                if !hint.is_empty() {
+                    el = el.tooltip(crate::top_bar::topbar_tooltip(hint));
+                }
                 if disabled {
                     el = el.opacity(0.45);
                 } else {
@@ -2153,6 +2323,175 @@ impl PluginHostDialogs {
             )
     }
 
+    fn render_markdown(
+        &self,
+        node: &Value,
+        path: &str,
+        theme: &ThemeTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let source = node.get("source").and_then(Value::as_str).unwrap_or("");
+        let known = self.markdown.borrow().get(source).cloned();
+        let blocks = known.unwrap_or_else(|| {
+            let blocks = Rc::new(plugin_markdown::blocks(source));
+            self.markdown.borrow_mut().insert(source.to_owned(), Rc::clone(&blocks));
+            blocks
+        });
+        let mut el = div().flex().flex_col().gap(px(7.)).w_full().min_w_0();
+        for (index, block) in blocks.iter().enumerate() {
+            let mut fonts: Vec<(std::ops::Range<usize>, SharedString)> = Vec::new();
+            let mut links = Vec::new();
+            let mut highlights = Vec::new();
+            for (range, look) in &block.looks {
+                if look.code {
+                    fonts.push((range.clone(), theme.font_mono.clone()));
+                }
+                if let Some(href) = &look.link {
+                    links.push((range.clone(), href.clone()));
+                }
+                let style = HighlightStyle {
+                    font_weight: look.bold.then_some(FontWeight::SEMIBOLD),
+                    font_style: look.italic.then_some(FontStyle::Italic),
+                    background_color: look.code.then_some(theme.muted),
+                    color: look.link.is_some().then_some(theme.primary),
+                    underline: look.link.is_some().then(|| UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(zn_ui_theme::with_alpha(theme.primary, 0.4)),
+                        wavy: false,
+                    }),
+                    ..HighlightStyle::default()
+                };
+                highlights.push((range.clone(), style));
+            }
+            let text = StyledText::new(block.text.clone())
+                .with_highlights(highlights)
+                .with_font_family_overrides(fonts);
+            let text = if links.is_empty() {
+                text.into_any_element()
+            } else {
+                let (ranges, hrefs): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+                let (view, path) = (cx.entity().downgrade(), path.to_owned());
+                InteractiveText::new(
+                    SharedString::from(format!("plugin-markdown-{path}-{index}")),
+                    text,
+                )
+                .on_click(ranges, move |at, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.follow_link(&path, &hrefs[at], cx));
+                })
+                .into_any_element()
+            };
+            let base = div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(12.5 * theme.scale))
+                .line_height(px(18.5 * theme.scale))
+                .text_color(theme.popover_foreground);
+            el = el.child(match block.kind {
+                BlockKind::Paragraph => base.child(text),
+                BlockKind::Heading(level) => {
+                    let size = if level <= 2 { 14. } else { 13. };
+                    base.text_size(px(size * theme.scale))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .pt(px(if index == 0 { 0. } else { 4. }))
+                        .child(text)
+                }
+                BlockKind::Item { depth } => base
+                    .flex()
+                    .pl(px(depth as f32 * 14. + 2.))
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(9. * theme.scale))
+                            .text_color(theme.muted_foreground)
+                            .child(block.marker.clone()),
+                    )
+                    .child(div().flex_1().min_w_0().child(text)),
+                BlockKind::Quote => base
+                    .pl(px(9.))
+                    .border_l_2()
+                    .border_color(theme.border)
+                    .text_color(theme.muted_foreground)
+                    .child(text),
+                BlockKind::Code => base
+                    .rounded(px(theme.radius_md))
+                    .bg(theme.muted)
+                    .p(px(8.))
+                    .text_size(px(11.5 * theme.scale))
+                    .font_family(theme.font_mono.clone())
+                    .child(text),
+                BlockKind::Rule => div().h(px(1.)).w_full().bg(theme.border_soft),
+            });
+        }
+        el.into_any_element()
+    }
+
+    /// The side panel: its title and cross, and below them the plugin's tree over the full height.
+    fn render_panel(&self, theme: &ThemeTokens, cx: &mut Context<Self>) -> AnyElement {
+        let Some(panel) = self.top_dialog() else {
+            return div().into_any_element();
+        };
+        let instance = panel.instance;
+        let title = if panel.title.is_empty() {
+            self.plugin_name(&panel.plugin_id, cx)
+        } else {
+            panel.title.clone()
+        };
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .h(px(crate::grow(theme.scale, 40.)))
+            .border_b_1()
+            .border_color(theme.border_soft)
+            .child(
+                div()
+                    .id("plugin-panel-heading")
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(title.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13. * theme.scale))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(title.clone()),
+            )
+            .child(
+                icon_button("plugin-panel-close", "x", 24., 14., false, false, theme)
+                    .debug_selector(|| "plugin-panel-close".into())
+                    .aria_label("Close panel")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.update(cx, |st, cx| st.close_plugin_side_panel(instance, cx));
+                    })),
+            );
+        div()
+            .id("plugin-side-panel")
+            .debug_selector(|| "plugin-side-panel".into())
+            .role(Role::Region)
+            .aria_label(title)
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .bg(theme.background)
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p(px(12.))
+                    .child(self.render_node(&panel.tree.root, "", theme, cx)),
+            )
+            .into_any_element()
+    }
+
     fn render_dialog(&self, theme: &ThemeTokens, cx: &mut Context<Self>) -> AnyElement {
         let Some(dialog) = self.top_dialog() else {
             return div().into_any_element();
@@ -2529,6 +2868,9 @@ fn question_a11y_role_and_label(action: &UiAction) -> (Role, String) {
 impl Render for PluginHostDialogs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<ThemeTokens>().clone();
+        if self.docked.is_some() {
+            return self.render_panel(&theme, cx);
+        }
         match (self.shown, &self.surface.request) {
             (Some(Shown::Request(request)), Some(UiAction::PopupMenu { menu, .. })) => {
                 self.render_menu(request, &menu.anchor, &menu.entries, &theme, window, cx)

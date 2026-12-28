@@ -66,7 +66,22 @@ impl AppState {
             self.run_plugin_ui_actions(&host, cx);
         }
         self.sync_plugin_reader_state();
-        let _ = self.apply_plugin_reader_actions(cx);
+        self.sync_plugin_side_panels(cx);
+        for action in self.apply_plugin_reader_actions(cx) {
+            self.navigate_plugin_reader(&action, cx);
+        }
+    }
+
+    /// `reader.navigate` to a page. The reader view goes there when it sees the jump.
+    fn navigate_plugin_reader(&mut self, action: &ReaderControlAction, cx: &mut Context<Self>) {
+        let ReaderControlAction::Navigate { reader_id, location, .. } = action else {
+            return;
+        };
+        if let Some(page) = location.get("pageIndex").and_then(Value::as_u64) {
+            let page = usize::try_from(page).unwrap_or(usize::MAX);
+            self.pending_reader_jump = Some((reader_id.clone(), page, None));
+            cx.notify();
+        }
     }
 
     /// Returns the shared `reader` host used by live plugin components. The host has its own
@@ -92,6 +107,28 @@ impl AppState {
             if selection.is_none() || reader.kind == "pdf" {
                 reader.selection = selection;
             }
+        });
+    }
+
+    /// Says where `reader.get-page-text` finds the text of an open PDF.
+    pub fn set_plugin_page_text_source(
+        &self,
+        reader_id: &str,
+        page_count: usize,
+        source: zn_wasm_runtime::PageTextSource,
+    ) {
+        self.sync_plugin_reader_state();
+        self.plugin_reader_host.set_page_text_source(reader_id, Some(source));
+        self.plugin_reader_host.update_reader(reader_id, |reader| {
+            reader.pages_count = u32::try_from(page_count).ok();
+        });
+    }
+
+    /// The page on screen in an open PDF changed.
+    pub fn set_plugin_reader_page(&self, reader_id: &str, page: usize, label: &str) {
+        self.plugin_reader_host.update_reader(reader_id, |reader| {
+            reader.page_index = u32::try_from(page).ok();
+            reader.page_label = Some(label.to_owned());
         });
     }
 

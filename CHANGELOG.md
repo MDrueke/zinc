@@ -11,6 +11,8 @@ Structured around [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)
 - **Hide and minimize with the keyboard (#79, @alberti42):** on Windows and Linux, `Ctrl+H` minimizes all Zinc windows and `Ctrl+M` the one you are in. On a Mac, `Cmd+H` hides Zinc, `Option+Cmd+H` hides the other apps, and `Cmd+M` minimizes the window.
 - **Custom columns (#77, @alberti42):** plugins can add their own columns to the Classic view, for example with a rating or a number of citations. Choose them under **Plugin Columns** in the column menu, drag them where you want them, and click a header to sort.
 - **Plugins can rename files (#78, @alberti42):** a plugin that you allow to change files can give the file of an attachment a new name (`attachments.rename-file`). Files that Zinc leaves alone, such as those in Zotero's own folder, keep their names.
+- **Side panels of plugins:** a plugin can show a panel beside the library or a PDF. A button in the top bar opens and closes it, and you can drag its edge. The panel can have a scrolling area, formatted text with links, and text boxes.
+- **Plugins can read the open PDF:** a plugin that you allow to read the reader gets the text of its pages (`reader.get-page-text`), and one that you allow to control it can go to a page (`reader.navigate`). Before, the text was always empty and the page did not change.
 - **Chinese title sample plugin** (#73, @Durees) lets you review a local Ollama translation and save it in Extra while keeping the original title.
 
 ### Changed

@@ -20,7 +20,7 @@ Sources read: Zotero's `chrome/content/zotero/xpcom/pluginAPI/` (`menuManager.js
 |---|---|---|
 | `item-pane-section` | `pane-id` | `{"window":1,"tabID":"library","tabType":"library","tabSubType":null,"itemKey":"ABCD2345","libraryID":1,"editable":true}` |
 | `tab` | `tab-id` | `{"window":1,"tabID":"…","kind":"my-kind","state":{…}\|null,"item":"ABCD2345"\|null}` |
-| `side-panel` | `panel-id` | `{"window":1,"tabID":"library","tabType":"library","side":"right"}` |
+| `side-panel` | `panel-id` | `{"window":1,"tabID":"library","tabType":"library","itemKey":"ABCD1234","libraryID":1,"side":"right"}` (`itemKey`: the paper of the reader tab, or the first selected item) |
 | `preferences-pane` | `pane-id`, or `pane-id/row-id` for a `custom` row | `{"paneID":"…","rowID":null}` |
 | `toolbar-slot` | `view-id` | `{"window":1,"slot":"library-toolbar"}` |
 

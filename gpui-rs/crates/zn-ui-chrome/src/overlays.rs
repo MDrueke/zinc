@@ -45,6 +45,10 @@ mod plugin_install;
 #[cfg(not(target_arch = "wasm32"))]
 mod plugin_host_dialogs;
 #[cfg(not(target_arch = "wasm32"))]
+pub use plugin_host_dialogs::side_panel as plugin_side_panel;
+#[cfg(not(target_arch = "wasm32"))]
+mod plugin_markdown;
+#[cfg(not(target_arch = "wasm32"))]
 use plugin_install::PluginInstallPrompt;
 use crate::duplicates_merge_pane::DuplicatesMergePane;
 #[cfg(not(target_arch = "wasm32"))]

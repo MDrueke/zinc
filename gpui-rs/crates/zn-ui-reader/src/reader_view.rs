@@ -2628,6 +2628,7 @@ impl ReaderView {
                         view.last_scroll_y = view.pending_saved_scroll_y.max(0.0);
                         view.clear_selection(cx);
                         view.doc = Some(Arc::clone(&doc));
+                        view.offer_page_text(cx);
                         view.refresh_tile_doc_registration();
                         view.find_ui.index = find_results::FindIndex::default();
                         view.canvas_scroll
@@ -2739,6 +2740,7 @@ impl ReaderView {
                                 // tile registrations started during Phase 1.
                                 let doc_ptr = Arc::as_ptr(&enriched_doc) as usize;
                                 view.doc = Some(Arc::clone(&enriched_doc));
+                                view.offer_page_text(cx);
                                 // Writes the removed annotations the file no longer has.
                                 view.save_annotations(cx);
                                 view.find_ui.index = find_results::FindIndex::default();
@@ -3631,10 +3633,42 @@ impl ReaderView {
         (self.current_page + 1).to_string()
     }
 
+    /// Lets plugins read the text of this document (`reader.get-page-text`).
+    fn offer_page_text(&self, cx: &App) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = cx;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(doc) = &self.doc {
+            // Weak: a closed document is not kept in memory for plugins.
+            let weak = Arc::downgrade(doc);
+            let source = Arc::new(move |pages: &[u32]| {
+                let Some(doc) = weak.upgrade() else {
+                    return Vec::new();
+                };
+                let pages: Vec<usize> = pages.iter().map(|&page| page as usize).collect();
+                doc.text_of_pages(&pages)
+                    .into_iter()
+                    .map(|(page, (width, height), text)| (page as u32, width, height, text))
+                    .collect()
+            });
+            self.state.read(cx).set_plugin_page_text_source(
+                &self.attachment_key,
+                doc.page_count(),
+                source,
+            );
+        }
+    }
+
     fn sync_active_page_label(&mut self, cx: &mut Context<Self>) {
         if self.doc.is_none() || self.attachment_key.is_empty() {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.state.read(cx).set_plugin_reader_page(
+            &self.attachment_key,
+            self.raw_page_index(self.current_page),
+            &self.current_page_label(),
+        );
         let item_key = self.parent_item_key(cx);
         if item_key.is_empty() {
             return;
@@ -3741,6 +3775,8 @@ impl ReaderView {
         ]
         .iter()
         .any(|inp| inp.read(cx).focus_handle(cx).is_focused(window))
+            // The window also forwards keys typed beside the reader, as in a plugin's side panel.
+            || window.context_stack().iter().any(|c| c.contains("ZnTextInput"))
     }
 
     fn print_document(&mut self, cx: &mut Context<Self>) {
@@ -4742,6 +4778,7 @@ impl ReaderView {
                             view.current_page = view.current_page.min(view.page_order.len().saturating_sub(1));
                             view.clear_selection(cx);
                             view.doc = Some(doc);
+                            view.offer_page_text(cx);
                             view.doc_generation = view.doc_generation.wrapping_add(1);
                             view.refresh_tile_doc_registration();
                             view.clear_all_caches_for_document_reload();
@@ -9469,7 +9506,11 @@ impl ReaderView {
 
         let theme = cx.global::<ThemeTokens>().clone();
         let vp = window.viewport_size();
-        let raw_vp_w = f32::from(vp.width);
+        #[cfg(not(target_arch = "wasm32"))]
+        let panels_w = self.state.read(cx).plugin_side_panels_width();
+        #[cfg(target_arch = "wasm32")]
+        let panels_w = 0.0;
+        let raw_vp_w = f32::from(vp.width) - panels_w;
         let vp_w = if raw_vp_w.is_finite() && raw_vp_w > 0.0 {
             raw_vp_w.max(240.0)
         } else {
@@ -9984,6 +10025,8 @@ struct ReaderObserveSnapshot {
     pending_jump_hash: Option<u64>,
     pending_sidebar_hash: Option<u64>,
     plugin_reader_buttons_hash: u64,
+    /// Plugin side panels make the reader narrower.
+    side_panels_width: u32,
     theme_sig: u64,
     elastic_scrolling: bool,
     read_aloud_seq: u64,
@@ -10037,6 +10080,10 @@ impl ReaderObserveSnapshot {
             pending_jump_hash,
             pending_sidebar_hash,
             plugin_reader_buttons_hash: hash_plugin_reader_buttons(st),
+            #[cfg(not(target_arch = "wasm32"))]
+            side_panels_width: st.plugin_side_panels_width() as u32,
+            #[cfg(target_arch = "wasm32")]
+            side_panels_width: 0,
             theme_sig: hash_reader_theme_sig(st, theme),
             elastic_scrolling: st.elastic_scrolling,
             read_aloud_seq: st.read_aloud_seq,

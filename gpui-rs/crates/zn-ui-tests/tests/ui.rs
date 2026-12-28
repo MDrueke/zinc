@@ -52,6 +52,7 @@ mod new_features_random_ui;
 mod note_child_open;
 mod notifications;
 mod plugin_host_ui;
+mod plugin_side_panels;
 mod open_snapshot;
 mod overscroll;
 mod pane_drawing;

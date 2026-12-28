@@ -197,6 +197,14 @@ enum DragSplit {
         start_ratio: f32,
         span: f32,
     },
+    /// The edge of a plugin's side panel.
+    #[cfg(not(target_arch = "wasm32"))]
+    PluginPanel {
+        instance: u64,
+        sign: f32,
+        start_x: f32,
+        start_w: f32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2348,7 +2356,9 @@ impl ZincApp {
         cx.notify();
     }
 
-    fn on_drag_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_drag_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = &window;
         let Some(drag) = self.drag_split else {
             return;
         };
@@ -2395,6 +2405,13 @@ impl ZincApp {
                 self.state.update(cx, |s, cx| {
                     s.set_split_ratio(next_ratio, cx);
                 });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            DragSplit::PluginPanel { instance, sign, start_x, start_w } => {
+                let width = start_w + (f32::from(ev.position.x) - start_x) * sign;
+                // The tab beside it stays wide enough to use.
+                let width = width.min(f32::from(window.viewport_size().width) - 320.0);
+                self.state.update(cx, |s, cx| s.resize_plugin_side_panel(instance, width, cx));
             }
         }
     }
@@ -4471,6 +4488,70 @@ impl ZincApp {
             .into_any_element()
     }
 
+    /// The tab on screen with the side panels of plugins docked beside it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_plugin_side_panels(
+        &self,
+        content: AnyElement,
+        theme: &ThemeTokens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let panels: Vec<_> = self.state.read(cx).plugin_side_panels().cloned().collect();
+        if panels.is_empty() {
+            return content;
+        }
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for panel in panels {
+            let (instance, start_w) = (panel.instance, panel.width);
+            let sign = if panel.left { 1.0 } else { -1.0 };
+            let edge = div()
+                .id(("plugin-panel-edge", instance))
+                .debug_selector(|| "plugin-panel-edge".into())
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(px(6.))
+                .cursor(CursorStyle::ResizeLeftRight)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.drag_split = Some(DragSplit::PluginPanel {
+                            instance,
+                            sign,
+                            start_x: f32::from(ev.position.x),
+                            start_w,
+                        });
+                        cx.notify();
+                    }),
+                );
+            let body = div()
+                .relative()
+                .flex_none()
+                .w(px(panel.width))
+                .h_full()
+                .border_color(theme.border)
+                .child(zn_ui_chrome::overlays::plugin_side_panel(&self.state, instance, window, cx));
+            if panel.left {
+                left.push(body.border_r_1().child(edge.right_0()));
+            } else {
+                right.push(body.border_l_1().child(edge.left_0()));
+            }
+        }
+        let tab = div().flex().flex_col().flex_1().min_w_0().min_h_0().h_full().child(content);
+        div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .children(left)
+            .child(tab)
+            .children(right)
+            .into_any_element()
+    }
+
     fn render_inner(
         &mut self,
         window: &mut Window,
@@ -5109,6 +5190,9 @@ impl ZincApp {
                 build_tab_body(&active_tab)
             }
         };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let main_content = self.with_plugin_side_panels(main_content, &theme, window, cx);
 
         // Choosing a library replaces the in-memory state, and the notice goes with it.
         if self.startup_error.is_some() && self.state.read(cx).db_path != ":memory:" {
