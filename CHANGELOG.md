@@ -6,7 +6,17 @@ Structured around [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Fixed
+- **Linked files in your own base folder:** with a folder chosen under **Settings > Files & Storage > Linked attachment base directory**, or one set in Zotero, Zinc looked for linked files in another place and could not open them. Opening, previews, **Show File**, plugins and AI Chat now use that folder, and a change works at once.
+- **Attachments folder in Settings:** it named, and opened, a folder that Zinc does not use. It now shows where the files you add are stored.
+- **Copy text in the reader with the keyboard:** `Ctrl+C` (`Cmd+C` on a Mac) did nothing for text selected in a PDF or in Reading View, and only the **Copy** button worked. It now copies the selected text, whichever annotation tool is on.
+
+## [0.9.5] - 2026-12-29
+
 ### Added
+- **AI Chat (optional):** ask about your papers in a sidebar, with links that open the exact lines, figures and tables. It uses Claude Code, Codex or Antigravity with the sign-in you already have. It is off until you turn it on during first setup or in **Settings > Integrations**, and changes to your library need your approval.
+- **Manage notes, collections, tags, export, and import from AI assistants:** AI assistants and the `zinc` command can now read and edit notes as Markdown while protecting images, colours, citations, and annotations (`manage_notes`), rename, move, or delete collections with confirmation (`manage_collections`), list, rename/merge, or delete tags while keeping tag colours (`manage_tags`), export libraries or collections in standard formats (`export_items`), and preview or import reference files (`import_items`).
+- **Find and apply reference updates from AI assistants (#96):** AI assistants can now check papers for missing details and published versions of preprints (`find_reference_updates`), then apply only the fields you choose (`apply_reference_updates`) while keeping citation keys, tags, collections, notes, attachments, and preprint details in Extra.
 - **Open PDFs in another app:** **Settings > Reader > Open PDFs with** opens them in your computer's default app or an app you choose, instead of Zinc's reader. **Open in Default App** is now in the right-click menu of a paper too.
 - **Hide and minimize with the keyboard (#79, @alberti42):** on Windows and Linux, `Ctrl+H` minimizes all Zinc windows and `Ctrl+M` the one you are in. On a Mac, `Cmd+H` hides Zinc, `Option+Cmd+H` hides the other apps, and `Cmd+M` minimizes the window.
 - **Custom columns (#77, @alberti42):** plugins can add their own columns to the Classic view, for example with a rating or a number of citations. Choose them under **Plugin Columns** in the column menu, drag them where you want them, and click a header to sort.
@@ -39,6 +49,10 @@ Structured around [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)
 - **Less battery use on Linux with X11 (#66, @MDrueke):** the shortcut that opens the citation picker from other apps no longer looks for key presses 25 times a second. It now waits for the key.
 
 ### Fixed
+- **PDFs beside another pane:** with two tabs side by side, **Fit width** made the page as wide as the whole window, so the text was cut off at both sides. It now fits the space the reader has, and the toolbar does too.
+- **Linked files with a base folder in AI tools:** AI assistants and the `zinc` command now resolve linked attachments saved relative to your chosen base folder (or Zotero's linked-file folder) in `get_item`, `get_file_path`, `get_fulltext`, and the PDF tools, and pick up setting changes without restarting Zinc.
+- **Safer PDF output files in AI tools:** `pdf_edit` no longer overwrites existing output files, blocks system, startup, credential, network, device, Zinc library/storage, and Zotero data folders (including through links), checks every part of `split` before writing, and rejects relative output paths over HTTP (they continue to work with the `zinc` command). `pdf_annotate` is now marked as destructive because it can delete annotations.
+- **Changes by other programs:** when another program changed the library, Zinc could miss it and keep showing the old list. It could also say "Library updated externally" after your browser saved a paper.
 - **Web links below an item (#76, @alberti42):** a double-click or `Enter` on a web link in the list now opens it in your browser. Before, it opened a tab in Zinc or said "File not found".
 - **No menu for a hidden item (#76, @alberti42):** when the selected item was in a collapsed group, `Shift+F10` opened its menu over the other items. **Move to Trash** then removed an item that you could not see.
 - **Show File for a deleted file (#76, @alberti42):** Zinc now says that the file is not on this computer. Before, it said that it had opened the folder.
@@ -52,6 +66,12 @@ Structured around [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)
 - **Scrolling a PDF preview (#72, @alberti42):** scrolling over a PDF under **Files** moved the item pane at the same time. Each movement now scrolls only one of them.
 - **Files deleted while Zinc is open (#72, @alberti42):** when you came back to a paper whose PDF had been deleted in the meantime, the item pane showed a blank page. It now says that the file is missing.
 - **New attachments show up in the list (#75, @alberti42):** an attachment that you or a sync added to an open item was missing below the item until you changed to another collection.
+
+### Contributors
+- **Andrea Alberti (@alberti42):** a menu for each attachment (#76), clearer attachments and buttons that stay in place (#72), the height of the PDF preview (#69), papers that start at the highlighted section (#64), extending a selection with Shift (#70), attached files copied into the library (#75), columns from plugins (#77), renaming files from plugins (#78), and hiding and minimizing Zinc from the keyboard (#79).
+- **Moritz Drüke (@MDrueke):** less work while Zinc is idle (#68, #88), faster answers to the browser, Word and the global shortcut (#67), the shortcut on Linux with X11 (#66), and timers of plugins (#65).
+- **@Durees:** the Chinese title sample plugin (#73).
+- **@yeruouo:** suggested reference updates through AI assistants (#96).
 
 ## [0.9.4] - 2026-12-28
 
@@ -1162,7 +1182,8 @@ The first start upgrades the library database to schema v3 (it adds the search i
 - Institution sign-in window (OpenAthens, Shibboleth, library proxy) for Find Full Text; a sign-in from the earlier Electrobun build is carried over.
 - Browser connector (native messaging) included in the installer.
 
-[unreleased]: https://github.com/ABorakati/zinc/compare/v0.9.4...HEAD
+[unreleased]: https://github.com/ABorakati/zinc/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/ABorakati/zinc/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/ABorakati/zinc/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/ABorakati/zinc/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/ABorakati/zinc/compare/v0.9.1...v0.9.2

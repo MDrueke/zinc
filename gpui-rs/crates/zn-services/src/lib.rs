@@ -22,6 +22,8 @@ pub mod duplicates_service;
 pub mod live_bib_service;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp_add;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mcp_ref_updates;
 pub mod oauth_and_mendeley;
 pub mod on_demand;
 pub mod sync_service;
@@ -117,6 +119,42 @@ pub use word_processor_server::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use connector_server::PromptWake;
+
+/// Resolve the effective linked-attachment base directory from Zinc's library config and
+/// Zotero's preferences. Called lazily by MCP tools that need attachment paths.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn mcp_effective_base_dir(db_path: Option<&str>, profiles_dir: Option<&str>) -> Option<String> {
+    zn_db::files::storage::current_effective_base_dir(db_path, profiles_dir)
+}
+
+/// Folders where MCP `pdf_edit` may never create new files (only `in_place: true` may edit
+/// an attachment's own file).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn mcp_forbidden_output_dirs(db_path: Option<&str>, profiles_dir: Option<&str>) -> Vec<String> {
+    let mut dirs = Vec::new();
+    if let Some(f) = zn_db::files::storage::db_file_of(db_path) {
+        if let Some(parent) = std::path::Path::new(f).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            dirs.push(parent.to_string_lossy().into_owned());
+        }
+        if let Some(storage) = zn_db::files::storage::own_storage_dir(Some(f)) {
+            dirs.push(storage);
+        }
+        if let Some(zdir) = zn_db::files::storage::configured_zotero_data_dir(f, None) {
+            dirs.push(zdir);
+        }
+    } else if let Ok(v) = std::env::var("ZN_ZOTERO_DIR")
+        && !v.is_empty()
+    {
+        dirs.push(v);
+    }
+    let z_found = zn_sync::zotero_db::names::find_zotero_data_dir(profiles_dir);
+    if !z_found.is_empty() && !dirs.iter().any(|d| d == &z_found) {
+        dirs.push(z_found);
+    }
+    dirs
+}
 
 /// Unified service events drained by the GPUI event loop.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -828,6 +866,13 @@ impl ServicesManager {
         self.db_watcher
             .as_ref()
             .is_some_and(DbChangeWatcher::take_changed)
+    }
+
+    /// Whether a change of the library file waits for [`Self::external_db_changed`]. Work that can wait does so, because
+    /// its [`Self::begin_db_self_write`] would hide the change.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn db_change_waits(&self) -> bool {
+        self.db_watcher.as_ref().is_some_and(DbChangeWatcher::change_waits)
     }
 
     /// Records Zinc's own SQLite write so the file watcher does not emit a false external-change alert.

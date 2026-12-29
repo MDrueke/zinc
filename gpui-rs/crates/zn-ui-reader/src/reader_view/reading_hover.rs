@@ -232,6 +232,7 @@ impl ReaderView {
                                 h: 0.03,
                             }],
                             text: String::new(),
+                            is_placeholder: false,
                         });
                         self.reading_selection = None;
                         self.reading_floating_anchor = Some((x, y));
@@ -391,6 +392,7 @@ impl ReaderView {
             is_note_pin: false,
             rects,
             text,
+            is_placeholder: false,
         });
         self.reading_selection = Some(sel);
         self.reading_floating_anchor = Some((x, y));
@@ -742,7 +744,7 @@ impl ReaderView {
                 .and_then(|m| self.reading_cache.borrow().resolve_search_match(m))
                 .and_then(|target| target.active_span)
         } else {
-            None
+            self.evidence_reading_highlight.clone()
         };
         ReadingOverlay {
             popover,
@@ -762,6 +764,7 @@ impl ReaderView {
             read_aloud_word_highlight,
             active_find_highlight,
             offer_recognition: self.can_offer_recognition(),
+            ai_chat_enabled: self.state.read(cx).ai_chat.enabled,
         }
     }
 

@@ -1,0 +1,23 @@
+[package]
+name = "zn-chat-discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Finds installed ACP assistants and installs their official add-ons after the user agrees."
+
+[features]
+test-support = []
+
+[dependencies]
+base64 = "0.22"
+flate2 = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10.9"
+tar = { version = "0.4.47", default-features = false }
+thiserror = "2"
+ureq.workspace = true
+
+[lints]
+workspace = true

@@ -280,7 +280,7 @@ impl StdioPluginToolProvider {
         ph.set_host_context(zn_wasm_runtime::PluginHostContext::new(
             Some(PathBuf::from(db_path)),
             cite_runtime,
-            None,
+            zn_services::mcp_effective_base_dir(Some(db_path), None).map(PathBuf::from),
             None,
         ));
         let _ = ph.start_enabled_plugins();
@@ -3002,10 +3002,20 @@ pub fn run(first_picture_drawn: Option<extern "C" fn()>) {
             let formatter = crate::mcp_cite::CiteBibliographyFormatter::new();
             let adder = zn_services::mcp_add::ServiceItemAdder::public_web(Some(path.clone()))
                 .with_page_resolver(Some(mcp_page_resolver()));
+            let ref_updates = zn_services::mcp_ref_updates::ServiceReferenceUpdater::public_web_stdio(
+                Some(path.clone()),
+                platform::app_data_dir().join(zn_services::mcp_ref_updates::PROPOSALS_FILENAME),
+            );
+            let base_dir_resolver = || zn_services::mcp_effective_base_dir(Some(&path), None);
+            let forbidden_dirs = || zn_services::mcp_forbidden_output_dirs(Some(&path), None);
             let plugin_provider = StdioPluginToolProvider::discover(&path);
             let opts = zn_mcp::mcp::tools::McpOptions {
+                base_dir_resolver: Some(&base_dir_resolver),
+                forbidden_output_dirs: Some(&forbidden_dirs),
+                allow_relative_output_paths: true,
                 cite: Some(&formatter),
                 add: Some(&adder),
+                ref_updates: Some(&ref_updates),
                 plugin_tools: Some(&plugin_provider),
                 use_global_plugin_tools: false,
                 ..Default::default()
@@ -3157,7 +3167,10 @@ pub fn run(first_picture_drawn: Option<extern "C" fn()>) {
     if !launch.tray {
         win_native::begin_start_priority();
     }
-    with_dock_reopen(gpui_platform::application().with_assets(ZincAssets::discover()))
+    with_dock_reopen(
+        gpui_platform::application()
+            .with_assets(ely_core::Assets::before(ZincAssets::discover())),
+    )
         .run(move |cx: &mut App| {
             telemetry::trace_mark("gpui_ready", "");
             // The main window ends it with its first picture. This is for the other windows and for
